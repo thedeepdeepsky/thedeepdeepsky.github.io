@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>图片 ZIP 转 PDF - 纯前端版</title>
+  <style>
+    :root {
+      --bg: #f6f7fb;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --line: #e5e7eb;
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --danger: #b91c1c;
+      --ok: #047857;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 34px auto;
+      padding: 0 18px 40px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      letter-spacing: .2px;
+    }
+    .sub {
+      margin: 0 0 22px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 22px;
+      box-shadow: 0 8px 30px rgba(15, 23, 42, .06);
+      margin-bottom: 16px;
+    }
+    .drop {
+      border: 2px dashed #cbd5e1;
+      border-radius: 16px;
+      padding: 30px 18px;
+      text-align: center;
+      background: #f8fafc;
+      transition: .15s;
+    }
+    .drop.dragover {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+    .drop strong { display: block; font-size: 18px; margin-bottom: 8px; }
+    .drop span { color: var(--muted); }
+    input[type="file"] { margin-top: 16px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: #374151;
+      margin-bottom: 6px;
+    }
+    input, select {
+      width: 100%;
+      border: 1px solid #d1d5db;
+      border-radius: 10px;
+      padding: 10px 11px;
+      font-size: 14px;
+      background: #fff;
+    }
+    input[type="checkbox"] { width: auto; }
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 18px;
+    }
+    button, .download {
+      appearance: none;
+      border: 0;
+      border-radius: 12px;
+      padding: 12px 18px;
+      font-size: 15px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      line-height: 1;
+    }
+    button {
+      background: var(--primary);
+      color: #fff;
+    }
+    button:hover { background: var(--primary-dark); }
+    button:disabled {
+      cursor: not-allowed;
+      background: #9ca3af;
+    }
+    .download {
+      background: #10b981;
+      color: #fff;
+      display: none;
+    }
+    .hint {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    progress {
+      width: 100%;
+      height: 18px;
+      margin-top: 14px;
+    }
+    .status {
+      white-space: pre-wrap;
+      background: #0f172a;
+      color: #d1d5db;
+      border-radius: 14px;
+      padding: 14px;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      min-height: 90px;
+      overflow: auto;
+      max-height: 260px;
+    }
+    .ok { color: var(--ok); }
+    .bad { color: var(--danger); }
+    @media (max-width: 820px) {
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>图片 ZIP 转 PDF</h1>
+    <p class="sub">纯前端运行：选择图片压缩包，浏览器本地解压、排版并生成 PDF；文件不会上传到服务器。</p>
+
+    <section class="card">
+      <div id="drop" class="drop">
+        <strong>拖入 ZIP，或点击选择文件</strong>
+        <span>支持 zip 内的 jpg、jpeg、png、webp、bmp、gif 图片。暂不支持 rar、7z、加密 zip、tiff。</span><br />
+        <input id="zipFile" type="file" accept=".zip,application/zip,application/x-zip-compressed" />
+      </div>
+
+      <div class="grid">
+        <div>
+          <label for="paper">纸张</label>
+          <select id="paper">
+            <option value="A4" selected>A4</option>
+            <option value="A5">A5</option>
+            <option value="Letter">Letter</option>
+          </select>
+        </div>
+        <div>
+          <label for="orientation">方向</label>
+          <select id="orientation">
+            <option value="portrait" selected>竖向</option>
+            <option value="landscape">横向</option>
+          </select>
+        </div>
+        <div>
+          <label for="rows">每页行数</label>
+          <input id="rows" type="number" value="1" min="1" max="10" />
+        </div>
+        <div>
+          <label for="cols">每页列数</label>
+          <input id="cols" type="number" value="1" min="1" max="10" />
+        </div>
+        <div>
+          <label for="marginMm">页边距 / mm</label>
+          <input id="marginMm" type="number" value="10" min="0" max="80" step="1" />
+        </div>
+        <div>
+          <label for="fitMode">图片适配</label>
+          <select id="fitMode">
+            <option value="contain" selected>完整显示，不裁切</option>
+            <option value="cover">铺满格子，自动裁切</option>
+          </select>
+        </div>
+        <div>
+          <label for="quality">JPEG 质量</label>
+          <input id="quality" type="number" value="0.92" min="0.3" max="1" step="0.01" />
+        </div>
+        <div>
+          <label for="maxEdge">最长边像素</label>
+          <input id="maxEdge" type="number" value="3000" min="0" max="12000" step="100" />
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="runBtn" disabled>生成 PDF</button>
+        <a id="download" class="download" download="images.pdf">下载 PDF</a>
+        <span class="hint">最长边填 0 表示不压缩像素。图片多或很大时，建议保持 2000-3000。</span>
+      </div>
+      <progress id="bar" value="0" max="100"></progress>
+    </section>
+
+    <section class="card">
+      <div id="status" class="status">等待选择 ZIP 文件...</div>
+    </section>
+  </main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const zipInput = $("zipFile");
+  const runBtn = $("runBtn");
+  const download = $("download");
+  const statusBox = $("status");
+  const bar = $("bar");
+  const drop = $("drop");
+
+  let selectedFile = null;
+  let lastUrl = null;
+
+  const PAPER = {
+    A4: [595.2756, 841.8898],
+    A5: [419.5276, 595.2756],
+    Letter: [612, 792]
+  };
+
+  const MIME_BY_EXT = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    bmp: "image/bmp",
+    gif: "image/gif"
+  };
+
+  function log(text, append = true) {
+    statusBox.textContent = append ? statusBox.textContent + text + "\n" : text + "\n";
+    statusBox.scrollTop = statusBox.scrollHeight;
+  }
+
+  function setProgress(done, total) {
+    bar.value = total ? Math.round(done * 100 / total) : 0;
+  }
+
+  function u16(dv, off) { return dv.getUint16(off, true); }
+  function u32(dv, off) { return dv.getUint32(off, true); }
+
+  function decodeName(bytes, utf8Flag) {
+    if (utf8Flag) return new TextDecoder("utf-8").decode(bytes);
+    try { return new TextDecoder("gb18030").decode(bytes); }
+    catch (_) { return new TextDecoder("utf-8").decode(bytes); }
+  }
+
+  function isImageName(name) {
+    const ext = name.split(".").pop().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext);
+  }
+
+  function mimeFromName(name) {
+    const ext = name.split(".").pop().toLowerCase();
+    return MIME_BY_EXT[ext] || "application/octet-stream";
+  }
+
+  function parseZip(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const dv = new DataView(arrayBuffer);
+    const min = Math.max(0, bytes.length - 22 - 65535);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= min; i--) {
+      if (u32(dv, i) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("没有找到 ZIP 目录结构，文件可能不是标准 zip。" );
+
+    const total = u16(dv, eocd + 10);
+    const cdSize = u32(dv, eocd + 12);
+    const cdOffset = u32(dv, eocd + 16);
+    if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error("暂不支持 ZIP64 超大压缩包。" );
+    }
+
+    const entries = [];
+    let p = cdOffset;
+    for (let i = 0; i < total; i++) {
+      if (u32(dv, p) !== 0x02014b50) throw new Error("ZIP 中央目录损坏。" );
+
+      const flags = u16(dv, p + 8);
+      const method = u16(dv, p + 10);
+      const compressedSize = u32(dv, p + 20);
+      const uncompressedSize = u32(dv, p + 24);
+      const nameLen = u16(dv, p + 28);
+      const extraLen = u16(dv, p + 30);
+      const commentLen = u16(dv, p + 32);
+      const localOffset = u32(dv, p + 42);
+      const nameBytes = bytes.slice(p + 46, p + 46 + nameLen);
+      const name = decodeName(nameBytes, Boolean(flags & 0x0800)).replace(/\\/g, "/");
+
+      const encrypted = Boolean(flags & 0x0001);
+      const isDir = name.endsWith("/");
+      entries.push({ name, method, compressedSize, uncompressedSize, localOffset, encrypted, isDir });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return { bytes, dv, entries };
+  }
+
+  async function inflateRaw(data) {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("当前浏览器不支持 DecompressionStream，建议用最新版 Chrome 或 Edge。" );
+    }
+    let lastError = null;
+    for (const format of ["deflate-raw", "deflate"]) {
+      try {
+        const ds = new DecompressionStream(format);
+        const stream = new Blob([data]).stream().pipeThrough(ds);
+        const ab = await new Response(stream).arrayBuffer();
+        return new Uint8Array(ab);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("解压失败。" );
+  }
+
+  async function readEntry(zip, entry) {
+    if (entry.encrypted) throw new Error("加密文件已跳过。" );
+    const dv = zip.dv;
+    const bytes = zip.bytes;
+    const o = entry.localOffset;
+    if (u32(dv, o) !== 0x04034b50) throw new Error("本地文件头损坏。" );
+    const nameLen = u16(dv, o + 26);
+    const extraLen = u16(dv, o + 28);
+    const dataStart = o + 30 + nameLen + extraLen;
+    const compressed = bytes.slice(dataStart, dataStart + entry.compressedSize);
+
+    if (entry.method === 0) return compressed;
+    if (entry.method === 8) return await inflateRaw(compressed);
+    throw new Error("不支持的 ZIP 压缩方法：" + entry.method);
+  }
+
+  function loadImage(bytes, mime) {
+    return new Promise((resolve, reject) => {
+      const blob = new Blob([bytes], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("浏览器无法解码该图片。")); };
+      img.src = url;
+    });
+  }
+
+  async function imageToJpeg(imageBytes, mime, quality, maxEdge) {
+    const img = await loadImage(imageBytes, mime);
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    if (!iw || !ih) throw new Error("图片尺寸无效。" );
+
+    let scale = 1;
+    if (maxEdge > 0) scale = Math.min(1, maxEdge / Math.max(iw, ih));
+    const cw = Math.max(1, Math.round(iw * scale));
+    const ch = Math.max(1, Math.round(ih * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, 0, 0, cw, ch);
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob) throw new Error("图片转 JPEG 失败。" );
+    const ab = await blob.arrayBuffer();
+    return { bytes: new Uint8Array(ab), width: cw, height: ch };
+  }
+
+  function mmToPt(mm) { return mm * 72 / 25.4; }
+  function fmt(n) { return (Math.round(n * 1000) / 1000).toString(); }
+
+  function naturalCompare(a, b) {
+    return a.localeCompare(b, "zh-Hans-CN", { numeric: true, sensitivity: "base" });
+  }
+
+  function concat(chunks, totalLength) {
+    const out = new Uint8Array(totalLength);
+    let p = 0;
+    for (const c of chunks) { out.set(c, p); p += c.length; }
+    return out;
+  }
+
+  function ascii(str) {
+    return new TextEncoder().encode(str);
+  }
+
+  function buildPdf(jpegs, options) {
+    const [paperW0, paperH0] = PAPER[options.paper];
+    const pageW = options.orientation === "landscape" ? Math.max(paperW0, paperH0) : Math.min(paperW0, paperH0);
+    const pageH = options.orientation === "landscape" ? Math.min(paperW0, paperH0) : Math.max(paperW0, paperH0);
+    const margin = mmToPt(options.marginMm);
+    const rows = options.rows;
+    const cols = options.cols;
+    const perPage = rows * cols;
+    const usableW = Math.max(1, pageW - margin * 2);
+    const usableH = Math.max(1, pageH - margin * 2);
+    const cellW = usableW / cols;
+    const cellH = usableH / rows;
+    const pageCount = Math.ceil(jpegs.length / perPage);
+
+    const objects = [];
+    objects[1] = [ascii("<< /Type /Catalog /Pages 2 0 R >>")];
+    const pageIds = [];
+    let nextId = 3;
+
+    for (let pi = 0; pi < pageCount; pi++) {
+      const pageImages = jpegs.slice(pi * perPage, (pi + 1) * perPage);
+      const resourcePairs = [];
+      let content = "";
+
+      pageImages.forEach((img, idx) => {
+        const imgObjId = nextId++;
+        const resName = "Im" + (idx + 1);
+        resourcePairs.push(`/${resName} ${imgObjId} 0 R`);
+
+        objects[imgObjId] = [
+          ascii(`<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.bytes.length} >>\nstream\n`),
+          img.bytes,
+          ascii("\nendstream")
+        ];
+
+        const pos = idx;
+        const row = Math.floor(pos / cols);
+        const col = pos % cols;
+        const boxX = margin + col * cellW;
+        const boxY = pageH - margin - (row + 1) * cellH;
+        const imgRatio = img.width / img.height;
+        const boxRatio = cellW / cellH;
+        let drawW, drawH, drawX, drawY;
+
+        if (options.fitMode === "cover") {
+          if (imgRatio > boxRatio) {
+            drawH = cellH;
+            drawW = cellH * imgRatio;
+          } else {
+            drawW = cellW;
+            drawH = cellW / imgRatio;
+          }
+          drawX = boxX + (cellW - drawW) / 2;
+          drawY = boxY + (cellH - drawH) / 2;
+          content += `q ${fmt(boxX)} ${fmt(boxY)} ${fmt(cellW)} ${fmt(cellH)} re W n ${fmt(drawW)} 0 0 ${fmt(drawH)} ${fmt(drawX)} ${fmt(drawY)} cm /${resName} Do Q\n`;
+        } else {
+          if (imgRatio > boxRatio) {
+            drawW = cellW;
+            drawH = cellW / imgRatio;
+          } else {
+            drawH = cellH;
+            drawW = cellH * imgRatio;
+          }
+          drawX = boxX + (cellW - drawW) / 2;
+          drawY = boxY + (cellH - drawH) / 2;
+          content += `q ${fmt(drawW)} 0 0 ${fmt(drawH)} ${fmt(drawX)} ${fmt(drawY)} cm /${resName} Do Q\n`;
+        }
+      });
+
+      const contentBytes = ascii(content);
+      const contentId = nextId++;
+      objects[contentId] = [
+        ascii(`<< /Length ${contentBytes.length} >>\nstream\n`),
+        contentBytes,
+        ascii("endstream")
+      ];
+
+      const pageId = nextId++;
+      pageIds.push(pageId);
+      objects[pageId] = [ascii(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(pageW)} ${fmt(pageH)}] /Resources << /XObject << ${resourcePairs.join(" ")} >> >> /Contents ${contentId} 0 R >>`)];
+    }
+
+    objects[2] = [ascii(`<< /Type /Pages /Kids [${pageIds.map(id => id + " 0 R").join(" ")}] /Count ${pageIds.length} >>`)];
+
+    const chunks = [];
+    let length = 0;
+    const offsets = [0];
+    function push(part) {
+      chunks.push(part);
+      length += part.length;
+    }
+
+    push(ascii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n"));
+    for (let id = 1; id < objects.length; id++) {
+      offsets[id] = length;
+      push(ascii(`${id} 0 obj\n`));
+      for (const part of objects[id]) push(part);
+      push(ascii("\nendobj\n"));
+    }
+
+    const xrefOffset = length;
+    let xref = `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+    for (let id = 1; id < objects.length; id++) {
+      xref += String(offsets[id]).padStart(10, "0") + " 00000 n \n";
+    }
+    xref += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+    push(ascii(xref));
+
+    return concat(chunks, length);
+  }
+
+  function getOptions() {
+    const rows = Math.max(1, Math.min(10, parseInt($("rows").value, 10) || 1));
+    const cols = Math.max(1, Math.min(10, parseInt($("cols").value, 10) || 1));
+    const marginMm = Math.max(0, parseFloat($("marginMm").value) || 0);
+    const quality = Math.max(0.3, Math.min(1, parseFloat($("quality").value) || 0.92));
+    const maxEdge = Math.max(0, parseInt($("maxEdge").value, 10) || 0);
+    return {
+      paper: $("paper").value,
+      orientation: $("orientation").value,
+      rows, cols, marginMm,
+      fitMode: $("fitMode").value,
+      quality, maxEdge
+    };
+  }
+
+  async function generate() {
+    if (!selectedFile) return;
+    runBtn.disabled = true;
+    download.style.display = "none";
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+    lastUrl = null;
+    setProgress(0, 100);
+    log("开始处理：" + selectedFile.name, false);
+
+    try {
+      const options = getOptions();
+      const ab = await selectedFile.arrayBuffer();
+      const zip = parseZip(ab);
+      const imageEntries = zip.entries
+        .filter(e => !e.isDir && isImageName(e.name))
+        .sort((a, b) => naturalCompare(a.name, b.name));
+
+      if (!imageEntries.length) throw new Error("ZIP 中没有找到可用图片。" );
+      log("找到图片：" + imageEntries.length + " 张");
+
+      const jpegs = [];
+      let skipped = 0;
+      for (let i = 0; i < imageEntries.length; i++) {
+        const entry = imageEntries[i];
+        setProgress(i, imageEntries.length);
+        try {
+          log(`[${i + 1}/${imageEntries.length}] ${entry.name}`);
+          const raw = await readEntry(zip, entry);
+          const jpeg = await imageToJpeg(raw, mimeFromName(entry.name), options.quality, options.maxEdge);
+          jpegs.push({ ...jpeg, name: entry.name });
+        } catch (err) {
+          skipped++;
+          log(`  跳过：${err.message}`);
+        }
+      }
+
+      if (!jpegs.length) throw new Error("没有任何图片成功转换。" );
+      log("正在生成 PDF...");
+      const pdfBytes = buildPdf(jpegs, options);
+      const blob = new Blob([pdfBytes], { type: "application/pdf" });
+      lastUrl = URL.createObjectURL(blob);
+      const baseName = selectedFile.name.replace(/\.zip$/i, "") || "images";
+      download.href = lastUrl;
+      download.download = baseName + ".pdf";
+      download.textContent = `下载 PDF（${(blob.size / 1024 / 1024).toFixed(2)} MB）`;
+      download.style.display = "inline-flex";
+      setProgress(100, 100);
+      log(`完成：成功 ${jpegs.length} 张，跳过 ${skipped} 张。`);
+    } catch (err) {
+      log("错误：" + err.message);
+      setProgress(0, 100);
+    } finally {
+      runBtn.disabled = !selectedFile;
+    }
+  }
+
+  function acceptFile(file) {
+    selectedFile = file;
+    runBtn.disabled = !selectedFile;
+    download.style.display = "none";
+    setProgress(0, 100);
+    if (selectedFile) {
+      log("已选择：" + selectedFile.name + "（" + (selectedFile.size / 1024 / 1024).toFixed(2) + " MB）", false);
+    }
+  }
+
+  zipInput.addEventListener("change", () => {
+    acceptFile(zipInput.files && zipInput.files[0] ? zipInput.files[0] : null);
+  });
+
+  runBtn.addEventListener("click", generate);
+
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("dragover"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("dragover");
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) acceptFile(file);
+  });
+})();
+</script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v4513226cdae34746b4dedf0b4dfa099e1781791509496" integrity="sha512-ZE9pZaUXND66v380QUtch/5sE9tPFh2zg45pR2PB0CVkCtOREv2AJKkSidISWkysEuQ0EH8faUU5du78bx87UQ==" data-cf-beacon='{"version":"2024.11.0","token":"7939e04a4baf43c8b86a560f74aac60e","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
