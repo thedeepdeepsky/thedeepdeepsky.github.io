@@ -29,7 +29,7 @@
 
   <fieldset>
     <legend>还原 startup 备份</legend>
-    <p class="note">用匹配的 RSA 私钥在浏览器中解密 .sbackup、校验明文 SHA-256，并下载 startup.zip。</p>
+    <p class="note">用匹配的 RSA 私钥还原 .sbackup 并校验明文 SHA-256。支持单文件 512 MiB、备份 2 GiB。桌面 Chrome 或 Edge 可将最多 4 GiB 的 ZIP 保存到磁盘，普通下载上限为 1 GiB。</p>
     <label for="backupFile">.sbackup 备份文件</label>
     <input id="backupFile" type="file" accept=".sbackup" />
     <label for="backupKey">RSA 私钥（PKCS#8 PEM）</label>
@@ -822,7 +822,10 @@
   const BACKUP_DIRECTORY = 0xffffffff;
   const BACKUP_MAX_ENTRIES = 60000;
   const BACKUP_MIB = 1024 * 1024;
-  const ZIP_LIMIT = 512 * BACKUP_MIB;
+  const BACKUP_FILE_LIMIT = 512 * BACKUP_MIB;
+  const BACKUP_ARCHIVE_LIMIT = 2 * 1024 * BACKUP_MIB;
+  const ZIP_LIMIT = 4 * 1024 * BACKUP_MIB;
+  const ZIP_DOWNLOAD_LIMIT = 1024 * BACKUP_MIB;
   const backupUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
   function backupReader(bytes) {
@@ -907,84 +910,135 @@
 
   function zipCrc32(bytes) {
     let crc = 0xffffffff;
-    for (const byte of bytes) crc = (crc >>> 8) ^ zipCrcTable[(crc ^ byte) & 255];
+    for (let i = 0; i < bytes.length; i++)
+      crc = (crc >>> 8) ^ zipCrcTable[(crc ^ bytes[i]) & 255];
     return (crc ^ 0xffffffff) >>> 0;
   }
 
-  // ZIP32 with UTF-8 paths and STORE entries. Blobs reuse each verified byte buffer.
-  function makeStartupZip(entries, contents) {
-    const localParts = [];
-    const directoryParts = [];
+  // ZIP32: each stored file is at most 512 MiB and the archive including its
+  // end record is at most 4 GiB. Every recorded offset fits below 0xffffffff.
+  function startupZipWriter(write) {
+    const directoryRecords = [];
     let offset = 0;
     let directorySize = 0;
-    const empty = new Uint8Array(0);
-    const names = [["startup/", BACKUP_DIRECTORY]];
-    for (const [path, id] of entries)
-      names.push(["startup/" + path + (id === BACKUP_DIRECTORY ? "/" : ""), id]);
+    return {
+      async add(name, bytes, crc, isDirectory) {
+        const local = new Uint8Array(30 + name.length);
+        const l = new DataView(local.buffer);
+        l.setUint32(0, 0x04034b50, true);
+        l.setUint16(4, 20, true);
+        l.setUint16(6, 0x0800, true);
+        l.setUint16(12, 0x21, true); // 1980-01-01
+        l.setUint32(14, crc, true);
+        l.setUint32(18, bytes.length, true);
+        l.setUint32(22, bytes.length, true);
+        l.setUint16(26, name.length, true);
+        local.set(name, 30);
 
-    for (const [path, id] of names) {
-      const isDirectory = id === BACKUP_DIRECTORY;
-      const { bytes, crc } = isDirectory ? { bytes: empty, crc: 0 } : contents.get(id);
-      const name = enc.encode(path);
-      const local = new Uint8Array(30 + name.length);
-      const l = new DataView(local.buffer);
-      l.setUint32(0, 0x04034b50, true);
-      l.setUint16(4, 20, true);
-      l.setUint16(6, 0x0800, true);
-      l.setUint16(12, 0x21, true); // 1980-01-01
-      l.setUint32(14, crc, true);
-      l.setUint32(18, bytes.length, true);
-      l.setUint32(22, bytes.length, true);
-      l.setUint16(26, name.length, true);
-      local.set(name, 30);
+        const record = new Uint8Array(46 + name.length);
+        const c = new DataView(record.buffer);
+        c.setUint32(0, 0x02014b50, true);
+        c.setUint16(4, 20, true);
+        record.set(local.subarray(4, 28), 6);
+        c.setUint32(38, isDirectory ? 0x10 : 0x20, true);
+        c.setUint32(42, offset, true);
+        record.set(name, 46);
 
-      const record = new Uint8Array(46 + name.length);
-      const c = new DataView(record.buffer);
-      c.setUint32(0, 0x02014b50, true);
-      c.setUint16(4, 20, true);
-      record.set(local.subarray(4, 28), 6);
-      c.setUint32(38, isDirectory ? 0x10 : 0x20, true);
-      c.setUint32(42, offset, true);
-      record.set(name, 46);
-
-      localParts.push(local, bytes);
-      directoryParts.push(record);
-      offset += local.length + bytes.length;
-      directorySize += record.length;
-    }
-
-    const end = new Uint8Array(22);
-    const e = new DataView(end.buffer);
-    e.setUint32(0, 0x06054b50, true);
-    e.setUint16(8, names.length, true);
-    e.setUint16(10, names.length, true);
-    e.setUint32(12, directorySize, true);
-    e.setUint32(16, offset, true);
-    return new Blob([...localParts, ...directoryParts, end], { type: "application/zip" });
+        await write(local);
+        const chunkSize = 4 * BACKUP_MIB;
+        for (let start = 0; start < bytes.length; start += chunkSize)
+          await write(bytes.subarray(start, start + chunkSize));
+        directoryRecords.push(record);
+        offset += local.length + bytes.length;
+        directorySize += record.length;
+      },
+      async finish() {
+        const end = new Uint8Array(22);
+        const e = new DataView(end.buffer);
+        e.setUint32(0, 0x06054b50, true);
+        e.setUint16(8, directoryRecords.length, true);
+        e.setUint16(10, directoryRecords.length, true);
+        e.setUint32(12, directorySize, true);
+        e.setUint32(16, offset, true);
+        const page = new Uint8Array(4 * BACKUP_MIB);
+        let used = 0;
+        for (const record of directoryRecords) {
+          if (used + record.length > page.length) {
+            await write(page.slice(0, used));
+            used = 0;
+          }
+          page.set(record, used);
+          used += record.length;
+        }
+        if (used) await write(page.slice(0, used));
+        await write(end);
+      }
+    };
   }
 
-  async function restoreStartupBackup(archive, privateKey, progress = () => {}) {
-    if (archive.length > 256 * BACKUP_MIB) throw new Error("备份超过 256 MiB。");
+  async function backupSlice(file, offset, length) {
+    if (length > file.size - offset) throw new Error("备份文件数据不完整。");
+    const bytes = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+    if (bytes.length !== length) throw new Error("备份文件数据不完整。");
+    return bytes;
+  }
+
+  function backupFileReader(file) {
+    let offset = 0;
+    let page;
+    let pageOffset = 0;
+    return {
+      async small(length) {
+        if (!page || offset < pageOffset || offset + length > pageOffset + page.length) {
+          pageOffset = offset;
+          page = await backupSlice(file, offset, Math.min(64 * 1024, file.size - offset));
+        }
+        if (offset + length > pageOffset + page.length) throw new Error("备份文件数据不完整。");
+        const bytes = page.subarray(offset - pageOffset, offset - pageOffset + length);
+        offset += length;
+        return bytes;
+      },
+      async u32() {
+        const bytes = await this.small(4);
+        return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+      },
+      skip(size, label = "备份文件") {
+        const available = file.size - offset;
+        if (size > available)
+          throw new Error(label + "数据不完整，需要 " + size + " 字节，只剩 " + available + " 字节。");
+        const start = offset;
+        offset += size;
+        return start;
+      },
+      end() {
+        if (offset !== file.size) throw new Error("备份文件包含多余数据。");
+      }
+    };
+  }
+
+  async function restoreStartupBackup(file, privateKey, { write, zipLimit = ZIP_LIMIT, progress = () => {} }) {
+    if (file.size > BACKUP_ARCHIVE_LIMIT) throw new Error("备份超过 2 GiB。");
     const rsaBits = privateKey.algorithm.modulusLength;
     if (rsaBits < 2048 || rsaBits > 8192) throw new Error("RSA 密钥长度须在 2048 至 8192 位之间。");
     const overhead = 12 + Math.ceil(rsaBits / 8) + 16;
-    const reader = backupReader(archive);
-    const header = reader.read(40);
+    const reader = backupFileReader(file);
+    const header = await reader.small(40);
     if (!BACKUP_MAGIC.every((byte, index) => header[index] === byte))
       throw new Error("请选择 C++ 程序生成的 .sbackup 备份。");
-    const indexSize = reader.u32();
+    const indexSize = await reader.u32();
     if (!indexSize || indexSize > 16 * BACKUP_MIB + 65536)
       throw new Error("备份索引长度无效。");
-    reader.read(indexSize); // Windows DPAPI index, used only by the writer.
-    const manifestSize = reader.u32();
+    reader.skip(indexSize); // Windows DPAPI index, used only by the writer.
+    const manifestSize = await reader.u32();
     if (manifestSize < overhead + 8 || manifestSize > 16 * BACKUP_MIB + overhead)
       throw new Error("备份清单长度无效。");
-    const encryptedManifest = reader.read(manifestSize);
-    const blobCount = reader.u32();
+    const manifestOffset = reader.skip(manifestSize);
+    const blobCount = await reader.u32();
     if (blobCount > BACKUP_MAX_ENTRIES) throw new Error("备份内容数量过多。");
     let plaintext;
     try {
-      plaintext = await openBackupBlock(encryptedManifest, privateKey, header, BACKUP_DIRECTORY);
+      const encrypted = await backupSlice(file, manifestOffset, manifestSize);
+      plaintext = await openBackupBlock(encrypted, privateKey, header, BACKUP_DIRECTORY);
     } catch {
       throw new Error("无法解密备份清单。请确认私钥与公钥匹配，且备份文件完整。");
     }
@@ -992,39 +1046,58 @@
 
     const blocks = [];
     for (let n = 0; n < blobCount; n++) {
-      const size = reader.u32();
-      if (size < overhead || size > 64 * BACKUP_MIB + overhead)
-        throw new Error("加密文件长度无效。");
-      blocks.push(reader.read(size));
+      const size = await reader.u32();
+      const label = "第 " + (n + 1) + " 段密文";
+      if (size < overhead)
+        throw new Error(label + "声明为 " + size + " 字节，小于有效密文的最小长度 " + overhead + " 字节。");
+      if (size > BACKUP_FILE_LIMIT + overhead)
+        throw new Error(label + "声明的明文长度为 " + (size - overhead) + " 字节，超过单文件 512 MiB 上限。");
+      blocks.push({ offset: reader.skip(size, label), size });
     }
     reader.end();
 
-    const used = new Set();
-    let zipSize = 22 + 76 + 2 * "startup/".length;
+    const directories = [enc.encode("startup/")];
+    const namesByBlock = new Map();
+    let zipSize = 22 + 76 + 2 * directories[0].length;
     for (const [path, id] of entries) {
       const isDirectory = id === BACKUP_DIRECTORY;
-      zipSize += 76 + 2 * (8 + enc.encode(path).length + (isDirectory ? 1 : 0));
-      if (!isDirectory) {
-        used.add(id);
-        zipSize += blocks[id].length - overhead;
+      const name = enc.encode("startup/" + path + (isDirectory ? "/" : ""));
+      zipSize += 76 + 2 * name.length;
+      if (isDirectory) {
+        directories.push(name);
+      } else {
+        if (!namesByBlock.has(id)) namesByBlock.set(id, []);
+        namesByBlock.get(id).push(name);
+        zipSize += blocks[id].size - overhead;
       }
-      if (zipSize > ZIP_LIMIT) throw new Error("还原后的 ZIP 超过 512 MiB。");
+      if (zipSize > ZIP_LIMIT) throw new Error("还原后的 ZIP 超过 4 GiB。");
+      if (zipSize > zipLimit) throw new Error("当前浏览器的直接下载上限为 1 GiB。请在桌面 Chrome 或 Edge 中使用保存到磁盘。");
     }
 
-    const contents = new Map();
+    const zip = startupZipWriter(write);
+    const empty = new Uint8Array(0);
+    for (const name of directories) await zip.add(name, empty, 0, true);
+
     for (let id = 0; id < blobCount; id++) {
-      if (id % 32 === 0) progress(id, blobCount);
+      progress(id, blobCount);
       let bytes;
       try {
-        bytes = await openBackupBlock(blocks[id], privateKey, header, id);
+        const { offset, size } = blocks[id];
+        const encrypted = await backupSlice(file, offset, size);
+        bytes = await openBackupBlock(encrypted, privateKey, header, id);
       } catch {
-        throw new Error("备份文件认证失败，内容编号 " + (id + 1) + "。");
+        throw new Error("备份文件认证失败或浏览器内存不足，内容编号 " + (id + 1) + "。");
       }
       if (bytesToHex(await sha256(bytes)) !== hashes[id])
         throw new Error("明文 SHA-256 校验失败，内容编号 " + (id + 1) + "。");
-      if (used.has(id)) contents.set(id, { bytes, crc: zipCrc32(bytes) });
+      const names = namesByBlock.get(id);
+      if (names) {
+        const crc = zipCrc32(bytes);
+        for (const name of names) await zip.add(name, bytes, crc, false);
+      }
     }
-    return { zip: makeStartupZip(entries, contents), paths: entries.size, blobs: blobCount };
+    await zip.finish();
+    return { paths: entries.size, blobs: blobCount };
   }
 
   let backupZipUrl;
@@ -1037,13 +1110,32 @@
     download.hidden = true;
     download.removeAttribute("href");
     button.disabled = true;
+    let destination;
+    let writable;
     try {
       const file = $("backupFile").files[0];
       const keyFile = $("backupKey").files[0];
       if (!file || !keyFile) throw new Error("请选择 .sbackup 文件和对应的 PKCS#8 PEM 私钥。");
-      if (file.size > 256 * BACKUP_MIB || keyFile.size > BACKUP_MIB)
+      if (file.size > BACKUP_ARCHIVE_LIMIT || keyFile.size > BACKUP_MIB)
         throw new Error("备份文件或私钥超过大小限制。");
       if (!crypto.subtle) throw new Error("请在现代浏览器中通过 HTTPS 或本地文件打开页面。");
+
+      if (typeof globalThis.showSaveFilePicker === "function") {
+        status.textContent = "请选择 ZIP 保存位置…";
+        try {
+          destination = await globalThis.showSaveFilePicker({
+            suggestedName: "startup.zip",
+            types: [{ description: "ZIP", accept: { "application/zip": [".zip"] } }]
+          });
+        } catch (error) {
+          if (error.name === "AbortError") {
+            status.textContent = "已取消保存。";
+            return;
+          }
+          if (error.name !== "SecurityError" && error.name !== "NotAllowedError") throw error;
+        }
+      }
+
       status.textContent = "正在读取备份和私钥…";
       const pem = await keyFile.text();
       const pkcs8 = await decryptEncryptedPKCS8Pem(pem, $("backupPassword").value);
@@ -1054,15 +1146,35 @@
       } finally {
         pkcs8.fill(0);
       }
-      const archive = new Uint8Array(await file.arrayBuffer());
-      const { zip, paths, blobs } = await restoreStartupBackup(archive, key, (done, total) => {
-        status.textContent = "正在解密并校验内容 " + (done + 1) + " / " + total + "…";
+      const parts = [];
+      const { paths, blobs } = await restoreStartupBackup(file, key, {
+        zipLimit: destination ? ZIP_LIMIT : ZIP_DOWNLOAD_LIMIT,
+        async write(bytes) {
+          if (destination) {
+            writable ??= await destination.createWritable();
+            await writable.write(bytes);
+          } else {
+            parts.push(bytes);
+          }
+        },
+        progress(done, total) {
+          status.textContent = "正在解密并校验内容 " + (done + 1) + " / " + total + "…";
+        }
       });
-      backupZipUrl = URL.createObjectURL(zip);
-      download.href = backupZipUrl;
-      download.hidden = false;
-      status.textContent = "已校验 " + blobs + " 份内容，已生成含 " + paths + " 个备份路径的 ZIP。";
+      if (writable) {
+        await writable.close();
+        writable = undefined;
+        status.textContent = "已保存 ZIP。已校验 " + blobs + " 份内容，还原 " + paths + " 个备份路径。";
+      } else {
+        backupZipUrl = URL.createObjectURL(new Blob(parts, { type: "application/zip" }));
+        download.href = backupZipUrl;
+        download.hidden = false;
+        status.textContent = "已校验 " + blobs + " 份内容，已生成含 " + paths + " 个备份路径的 ZIP。";
+      }
     } catch (error) {
+      if (writable) {
+        try { await writable.abort(); } catch (abortError) { console.error(abortError); }
+      }
       status.textContent = "还原失败。" + error.message;
     } finally {
       button.disabled = false;
@@ -1095,5 +1207,6 @@
   });
 })();
 </script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"7939e04a4baf43c8b86a560f74aac60e","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
